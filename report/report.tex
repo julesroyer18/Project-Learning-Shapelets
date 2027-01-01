@@ -1,0 +1,652 @@
+%-------------------------
+%     CUSTOM SHORTCUTS
+%-------------------------
+\newcommand{\TODO}[1]{\textcolor{red}{[\textbf{TODO}] #1}}
+\newcommand{\cJ}[1]{\textcolor{green}{[\textbf{Jules}] #1}}
+\newcommand{\cT}[1]{\textcolor{blue}{[\textbf{Tristan}] #1}}
+
+
+
+\documentclass[11pt, a4paper]{article}
+
+% Essential Packages
+\usepackage{theme}
+\usepackage{shortcuts}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{geometry}
+\usepackage{amsmath, amssymb, amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs} % For professional tables
+\usepackage{hyperref} % For hyperlinks
+\usepackage{float}    % For figure placement
+\usepackage{parskip}  % Adds space between paragraphs
+\usepackage{caption}  % For better caption handling
+\usepackage{subcaption} % For subfigures (essential for the 3-image row)
+
+%other packages
+\usepackage{pgffor}
+\usepackage{placeins}
+
+
+% SHORTCUTS FOR IMAGE NAMES
+% figure folder
+\newcommand{\shpdir}{\detokenize{figures/}}
+
+% constant pieces
+\newcommand{\shpbase}{\detokenize{results_shapelets_ucr_viz_}}
+
+% top shapelets runs A B C D
+\newcommand{\topshpsuffix}{\detokenize{_l_0_2_lr_0_01_r_3_reg_0_01_seed_0_GunPoint_top_shapelets.png}}
+\newcommand{\topshapelets}[2]{%
+  \shpdir\shpbase\detokenize{k_frac_}#1%
+  \detokenize{_max_iter_}#2%
+  \topshpsuffix%
+}
+
+% Shapelets Locations (Run A, GunPoint)
+\newcommand{\prefRunALoc}{%
+  \detokenize{results_shapelets_ucr_viz_k_frac_-1_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_GunPoint_locations_shapelet}%
+}
+\newcommand{\imgRunALoc}[1]{%
+  \detokenize{figures/}\prefRunALoc#1.png%
+}
+
+% Shapelet Best Match overlap
+\newcommand{\prefRunABestMatch}{%
+  \detokenize{results_shapelets_ucr_viz_k_frac_-1_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_shapelet_on_best_match_shp_idx_}%
+}
+\newcommand{\imgRunABestMatch}[2]{%
+  \detokenize{figures/}\prefRunABestMatch#1\detokenize{_}#2.png%
+}
+
+% Distance distrib (Run A prefix)
+\newcommand{\prefRunADist}{%
+  \detokenize{k_frac_-1_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_shapelet_distance_distribution_shp_idx_}%
+}
+\newcommand{\imgRunADist}[1]{%
+  \shpdir\shpbase\prefRunADist#1.png%
+}
+
+
+
+% Geometry settings
+\geometry{
+    top=2.5cm,
+    bottom=2.5cm,
+    left=2.5cm,
+    right=2.5cm
+}
+
+% Title Information
+\title{Mini-Project (ML for Time Series) - MVA 2025/2026}
+\author{
+Jules Royer \email{jules.royer@etu.minesparis.psl.eu} \\ % student 1
+Tristan Montalbetti \email{tristan.montalbetti@etu.minesparis.psl.eu} % student 2
+}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction and Contributions}
+
+Time series classification (TSC) is a fundamental problem in machine learning with broad applications ranging from healthcare monitoring to industrial fault detection. While classical approaches like 1-Nearest Neighbor (1NN) with Dynamic Time Warping (DTW) provide strong baselines, they often lack interpretability and computational scalability. To address this, ``shapelets'', discriminative subsequences that categorize time series based on local similarity, emerged as a powerful primitive. Originally, shapelets were extracted via computationally expensive exhaustive search. The \textit{Learning time-series shapelets} (LTS) method in \cite{grabocka2014learning} revolutionized this by formulating shapelet discovery as a differentiable optimization problem, allowing shapelets to be learned jointly with a classification model via gradient descent.
+
+\paragraph{Contributions and Work Distribution}
+
+\begin{itemize}
+    \item \textbf{Student A (Shapelet Explanability)} Analyzed \textsc{GunPoint} dataset. Using \texttt{tslearn} library, conducted ablations on the shapelets lengths and numbers to assess their crucial role for the model capacity. Analyzed the explanability of shapelets: their shapes, locations and discriminative power (Subsection~\ref{subsec:explanability-tslearn} and Appendix Subsections~\ref{appendix:gunpoint-exploration} to \ref{appendix:explainability-k-shapelets}).
+    \item \textbf{Student B (PyTorch Implementation \& Optimization):} Developed a fully vectorized, modular PyTorch implementation with \texttt{ShapeletBlock}s and selective weight decay. Analyzed the impact of initialization, optimizer choice, and hyperparameter sensitivity, often overlooked but critical for stable convergence (Subsection~\ref{subsec:optimization-pytorch}).
+    
+\end{itemize}
+
+\section{Method}
+
+Now let us introduce the key ideas from the paper, to understand how they learn discriminative shapelets jointly with a classifier by optimizing a supervised objective. The key intuition is to represent each time series by \emph{how well it matches a small set of short patterns: the (\textbf{shapelets})}..
+
+\paragraph{Notation}
+
+We consider a labeled time-series dataset $T \in \mathbb{R}^{I \times Q}$ containing $I$ univariate series of common length $Q$, with labels $Y \in \{1,\dots,C\}^{I}$. For a fixed length $L$, we learn $K$ shapelets arranged as $S \in \mathbb{R}^{K \times L}$, where $S_{k,:}$ denotes the $k$-th shapelet.
+
+\paragraph{Distance to a shapelet: ``best match anywhere''}
+
+A discriminative pattern can occur at any position in a time series, so the distance from a series to a shapelet is defined as the best (closest) match over all sliding windows. For a time series $T_i$ and a shapelet $S_k$ of length $L$, there are $J = Q - L + 1$
+contiguous windows. For a window starting at index $j$, the (mean) squared distance between the shapelet and the corresponding segment is
+$D_{i,k,j} = \frac{1}{L}\sum_{\ell=1}^{L}\left(T_{i,j+\ell-1} - S_{k,\ell}\right)^2.$
+The series-to-shapelet distance is then the minimum over all window positions:
+$M_{i,k} = \min_{j=1,\dots,J} D_{i,k,j}.$
+
+Intuitively, $M_{i,k}$ is small if the shapelet appears somewhere in the series (up to squared-error similarity), and large otherwise.
+
+\paragraph{Shapelet transform}
+
+By computing distances to each shapelet, each time series is mapped from the original $Q$-dimensional signal space into a $K$-dimensional ``shapelet distance'' space. Collecting all distances yields the shapelet transform matrix
+\[
+M \in \mathbb{R}^{I \times K}, \qquad M_{i,:} = (M_{i,1}, \dots, M_{i,K}).
+\]
+This representation is compact (typically $K \ll Q$) and interpretable, since each coordinate corresponds to the distance to a particular learned motif. A key advantage of learning multiple shapelets jointly is that \emph{interactions} can emerge: two shapelets that are weak separators alone can become a strong separator when used together in the $K$-dimensional space (e.g., separable in 2D when $K=2$). This motivates both using multiple shapelets and analyzing the transformed space visually when possible.
+
+\paragraph{Supervised learning objective (binary case)}
+
+In the binary case, LTS fits a linear classifier on top of the shapelet transform. Using $M_{i,:}$ as features, the model predicts a real-valued score (logit)
+\[
+\hat{Y}_i = W_0 + \sum_{k=1}^{K} M_{i,k} W_k,
+\]
+with weights $W \in \mathbb{R}^{K}$ and bias $W_0 \in \mathbb{R}$. The probability of class~1 is $\sigma(\hat{Y}_i)$ where $\sigma(z) = (1+e^{-z})^{-1}$. Training minimizes the logistic loss regularized by an $\ell_2$ penalty on the classifier weights.
+
+\paragraph{Differentiable minimum via soft-min}
+
+Directly optimizing the objective above is difficult because the hard minimum in $M_{i,k} = \min_j D_{i,k,j}$ is non-differentiable, preventing gradient-based updates of $S$. The paper introduces a differentiable approximation of the minimum, replacing $M_{i,k}$ by the soft-min:
+\[
+M_{i,k} \approx \hat{M}_{i,k}
+=
+\frac{\sum_{j=1}^{J} D_{i,k,j}\, e^{\alpha D_{i,k,j}}}
+{\sum_{j'=1}^{J} e^{\alpha D_{i,k,j'}}},
+\qquad \alpha < 0.
+\]
+This expression can be viewed as a weighted average of segment distances where the weights are proportional to $e^{\alpha D_{i,k,j}}$. When $\alpha$ is very negative, the weight mass concentrates on the smallest $D_{i,k,j}$, making $\hat{M}_{i,k}$ behave like the true minimum. The authors report that $\alpha=-100$ is sufficient to match the true minimum in practice.
+
+\paragraph{Optimization}
+LTS is trained with stochastic gradient descent by minimizing a per-instance objective consisting of the logistic loss and $\ell_2$ regularization: $\min_{S,W,W_0}\;\sum_{i=1}^{I} -Y_i \log \sigma(\hat{Y}_i)- (1 - Y_i)\log\!\big(1 - \sigma(\hat{Y}_i)\big) + \lambda_W \lVert W \rVert_2^2.$
+
+\paragraph{Extensions: multiclass and multiple lengths}
+
+The paper generalizes the binary formulation to $C$-class classification using a one-vs-all scheme, defining binary targets $Y^b_{i,c} \in \{0,1\}$ for each class $c$, and selecting the class with maximum confidence at prediction time. Another extension is to allow the model to learn shapelets of  multiple lengths.
+
+\paragraph{Model selection \& Heuristic for multi-scale shapelet configuration}
+Model selection is done with cross-validation on the
+training split on the parameters: the number of shapelets $K$, the minimum shapelet
+length $L_{\min}$, the number of length scales $R$, the classifier $\ell_2$
+regularization strength $\lambda_W$, the learning rate $\eta$ and maximum number of training iterations.
+
+In \texttt{tslearn.LearningShapelets} implementation, an interesting heuristic
+to to instantiate a multi-scale shapelet set without an exhaustive hyperparameter search.
+For each length $L$, it assigns the following number of shapelets:
+\[
+K(L) =
+\max\!\left(
+1,\,
+\left\lfloor
+\log_{10}\!\big(I \cdot J_L \cdot (C - 1)\big)
+\right\rfloor
+\right),
+\]
+Where $J_L=Q-L+1$.
+Intuitively, this heuristic yields more shapelets when the dataset size or the
+candidate subsequence space grows, but only \emph{logarithmically}, preventing the
+model size from exploding.
+
+% partie tristan
+\subsection{PyTorch Implementation and Optimization}
+Our optimized implementation leverages PyTorch's tensor operations to achieve significant speedups. We utilize the \texttt{.unfold()} operation to vectorize the sliding window extraction.
+
+\textbf{Variable Lengths via Modular Blocks:} Handling shapelets of different lengths traditionally requires padding. We resolved this by designing a \texttt{ModuleList} of independent \texttt{ShapeletBlock} units. Each block manages shapelets of a specific length, computing distances in parallel.
+
+\textbf{Selective Regularization:} Standard $\ell_2$ regularization penalizes the magnitude of all learnable parameters. In the context of LTS, applying this penalty to the shapelet tensors $S$ is detrimental: it forces the shapelets to shrink toward zero amplitude (flat lines), effectively destroying the learned features. To address this, we implemented a "Selective Weight Decay" mechanism. We partition the model parameters into two groups: the linear classifier weights $W$ and the shapelet parameters $S$. The AdamW optimizer is configured to apply the weight decay coefficient $\lambda_W$ \textit{exclusively} to $W$, while setting the decay to zero for $S$. This ensures that the classifier remains regularized to prevent overfitting, while shapelets are free to scale their amplitude to match the input signal without penalty.
+
+\section{Data}
+\paragraph{GunPoint (Binary):}
+We use the \textsc{GunPoint} dataset from the UCR archive because it is small and thus convenient for repeated LTS runs, which are relatively slow with our Keras/\texttt{tslearn} CPU setup. \textsc{GunPoint} contains motion-capture traces of subjects drawing a gun (two variants/classes), with a predefined split of $50$ training and $150$ test series of length $Q = 150$. In Fig.~\ref{fig:gunpoint_labels_train_test}, classes are balanced and series exhibit a characteristic ``hill'' shape; differences appear concentrated in the transition regions (ascending/descending slopes) rather than in the central quasi-flat segments. This is consistent with the mean $\pm$ std envelopes in Fig.~\ref{fig:gunpoint_meanstd_raw_c1_c2} and with the time-wise effect size in Fig.~\ref{fig:gunpoint_effectsize_euc_within_between}, which peaks on the rising and falling edges, motivating the hypothesis that learned shapelets will match these slope regions. Finally, 1-NN with Euclidean and DTW achieve similar accuracy ($\approx 0.89$--$0.91$), suggesting that class separation is not primarily driven by time-warping, and supporting \textsc{GunPoint} as a testbed for locally discriminative shapelets.
+
+
+\paragraph{ElectricDevices (Multiclass, 7 classes):}
+To test scalability and generalization, we utilized the \textsc{ElectricDevices} dataset (Fig.~\ref{fig:electricdevices_dataset}), which measures household electricity consumption. This data presents a topological challenge distinct from the smooth kinematic curves of \textsc{GunPoint}: it is characterized by sharp, high-frequency spikes and rapid transitions (e.g., a compressor switching on), requiring the model to adapt to a fundamentally different signal structure.
+
+\section{Results}
+
+
+\subsection{Explanability of LTS model with \texttt{tslearn}}
+\label{subsec:explanability-tslearn}
+\paragraph{Experiments.}
+We benchmarked \texttt{tslearn} implementation of LTS on \textsc{GunPoint} against 1-NN with Euclidean distance and 1-NN with DTW (both have $\approx 0.90$ accuracy). We then ran three LTS setups: (i) a highly compressed setting with only two shapelets while varying the shapelet length $L$ (Runs G--L), (ii) the \texttt{tslearn} heuristic for selecting the number and sizes of shapelets (Runs A, D, F, with $k_{frac}=-1$), and (iii) the hyperparameters reported in the paper for \textsc{GunPoint} (Runs B, C, E, with $k_{frac}=0.15$), each evaluated with $1000$ and $5000$ training iterations (reduced compared to the original setup for computational reasons).
+
+\paragraph{Quantitative results.}
+Table~\ref{tab:sweep_results} summarizes test accuracy. The 1-NN baselines reach $\approx 0.91$. In the two-shapelet regime, our reproduction of the paper’s Fig.~5 length (Run~L, $L=0.4Q$) does \emph{not} achieve the near-perfect separation claimed in the paper; instead it attains only $0.67$ accuracy. Performance is highly sensitive to the length choice: reducing to $L=0.2Q$ yields the best compressed model (Run~G), which plateaus around $\approx 0.95$ with sufficient iterations, while further shortening to $L=0.1Q$ degrades accuracy. This suggests a \emph{locality--expressiveness trade-off}: very short shapelets may lack discriminative structure, whereas long shapelets can be too restrictive to match robustly across samples. With visualize the separation of  train and test set in the shapelet space on Fig.~\ref{fig:run_g_pca_train_test} and Fig.~\ref{fig:run_k_pca_train_test}).
+
+\paragraph{Heuristic vs. paper parameters} The higher capacity Run~A and Run~B both exceed $0.98$ when trained for $5000$ iterations, clearly outperforming 1-NN. Remarkably Run~A has only $9$ shapelets, whereas Run~B has $66$, leading to a computational overhead with \texttt{tslearn}. This highlights the \emph{heuristic effectiveness} at approximating the per-scale number of shapelets, and suggests that the paper’s reported setting may be over-parameterized for \textsc{GunPoint}.
+
+\paragraph{Analysis of shapelets shape, location, and interactions.}
+With two shapelets, the learned motifs are \emph{not always aligned with the most intuitive explanation}. The poor accuracy Run~K with $L=0.4Q$ has shapelets capture the rising and falling slopes (Fig.~\ref{fig:run_k_bestmatch}), whereas the best-performing two-shapelet run (Run~G, $L=0.2Q$) learns two motifs concentrated on the descending region, including a localized bump after the decline (Fig.~\ref{fig:run_g_bestmatch}). This illustrates that good performance can arise from non-obvious motif choices.
+ 
+With more shapelets, the learned shapelets under the paper config (Run~B) appear more redundant, while the heuristic (Run~A) produces a \emph{more diverse} set of motifs. This set is stable with iteration increase to $5000$ (Figs.~\ref{fig:gunpoint_top_shapelets_kfrac_015} and ~\ref{fig:gunpoint_top_shapelets_kfrac_m1}). Location histograms and best-match overlays (Run~A; Fig.~\ref{fig:run_a_locations}, Fig.~\ref{fig:run_a_bestmatch}) show that many shapelets align with meaningful regions ($S_5$ is ascending slope, $S_3$ is plateau, $S_8$ is descending slope), but several have similar best match location across classes. We see how the model use them to predict, with the class-conditional distance distributions to individual shapelets (Fig.~\ref{fig:run_a_distances_distrib}) and with the shapelet \emph{importance and separation} (Table~\ref{tab:shapelet_stats}) We see both $S_0$ and $S_5$ being important and discriminative, while $S_8$ is less important but highly discriminative, and $S_3$ medium in both. The question that remains to be answered is: \emph{is there interaction between the other low discriminative shapelets ?} Finally, robustness tests under time shifts and Gaussian blurring is similar to the 1-NN baseline (Fig.~\ref{fig:robustness}), indicating that the learned representation is not fully invariant to such perturbations.
+
+\subsection{Optimization Dynamics (PyTorch Implementation)}
+\label{subsec:optimization-pytorch}
+Our vectorized PyTorch implementation achieved \emph{$0.98$} accuracy on \textsc{GunPoint} in under 2 seconds (800 iterations), a 30× speedup over the \texttt{tslearn} baseline which took approx.\ 1 minute. While both used AdamW, \texttt{tslearn} stagnated at $\approx 0.72$ accuracy. This performance gap validates the necessity of our \emph{Random Window Sampling} initialization and \emph{Selective Weight Decay}, proving that optimization architecture matters as much as the choice of optimizer.
+
+\textbf{Initialization} proved to be the decisive factor governing convergence in Shapelet networks:
+\begin{itemize}
+    \item \textbf{Gaussian Noise Failure:} Standard initialization causes critical failure (accuracy $\approx 0.49$) because the large distance between random noise and smooth data drives Soft-Min probabilities to zero ($e^{-100 \cdot \text{large}} \approx 0$). This results in immediate vanishing gradients, preventing the shapelets from learning any structural features (Fig.~\ref{fig:noise_init}, Left).
+    \item \textbf{Data-Driven Initialization:} In contrast, our Random Window Sampling strategy ensures valid gradients immediately by initializing shapelets from actual data subsequences. This prevents stagnation, enabling rapid convergence to smooth, discriminative features with $0.96$ accuracy (Fig.~\ref{fig:noise_init}, Center)
+\end{itemize}  
+
+We further analyzed the \textbf{sensitivity of three critical hyperparameters} (Fig.~\ref{fig:hyperparams}):
+
+\textbf{1. Soft-Min Sharpness ($\alpha$)} We identified three distinct regimes (Fig.~\ref{fig:hyperparams}a),:
+\begin{itemize}
+    \item \textbf{The ``Blurry'' Regime ($\alpha \ge -1$):} With low sharpness, the Soft-Min function behaves like a weighted average. The learned shapelets appear as \emph{generic, smooth sine waves} failing  to capture sharp, distinctive local motifs, resulting in lower accuracy ($\approx 0.89$).
+    \item \textbf{The ``Feature'' Regime ($\alpha \approx -100$):} The shapelets become distinct and clean, with defined peaks and valleys. The model learns specific discriminative signature of the class.
+    \item \textbf{The ``Unstable'' Regime ($\alpha \le -500$):} Extreme values cause numerical instability where gradients explode or vanish. Shapelets become \emph{jagged} with unnatural, sharp vertical jumps. The model effectively gets ``stuck'' on specific points because the loss landscape becomes too steep to navigate, degrading performance.
+\end{itemize}
+
+\textbf{2. Regularization ($\lambda_W$):} Our "Selective Weight Decay" strategy, proved robust. In Fig.~\ref{fig:hyperparams}b accuracy remains stable near $0.98$ across a wide range of $\lambda_W \in [10^{-4}, 10^{-2}]$. Crucially, even under extreme regularization ($\lambda_W=10.0$), the shapelets retain their waveform structure, avoiding the feature collapse typical of standard weight decay.
+
+\textbf{3. Learning Rate (LR):} The AdamW optimizer showed sensitivity (Fig.~\ref{fig:hyperparams}c).
+\begin{itemize}
+    \item \textbf{Underfitting ($LR < 10^{-3}$):} The shapelets often appear \emph{``half-formed''} because the gradient updates are too small to traverse the loss landscape to a useful minimum.
+    \item \textbf{Optimal ($LR=10^{-2}$):} We identified $0.01$ as the ideal setting, achieving $0.98$ accuracy with smooth, interpretable shapelets.
+    \item \textbf{Instability ($LR \ge 1.0$):} High learning rates caused catastrophic forgetting. Shapelets resemble binary square waves or random spikes, indicating gradient steps overshooting local minima, ejecting parameters from the data manifold.
+\end{itemize}
+
+
+\subsection{Multiclass Generalization}
+To validate scalability beyond binary classification, we evaluated the model on the \textsc{ElectricDevices} dataset (7 classes). Our PyTorch model achieved \emph{0.68} accuracy, surpassing 1NN-DTW and 1NN-euclidean baseline see Tab.~\ref{tab:electric_results}. Qualitatively, the learned shapelets (Fig.~\ref{fig:electric_shaplets}) successfully adapted to the underlying physics of the data. These shapelets captured the rapid "on/off" switching events and transient power spikes typical of electrical appliances, demonstrating that the LTS framework can automatically transition between detecting low-frequency motion and high-frequency electronic signatures.
+
+\newpage
+
+%-----------
+% REFERENCES
+%-----------
+\bibliographystyle{plain}      % or abbrv, unsrt, ieeetr, etc.
+\bibliography{references}      % <-- references.bib (no .bib extension)
+
+
+
+% --------
+% APPENDIX
+% --------
+
+\clearpage
+\appendix
+
+\section*{Appendix}
+\addcontentsline{toc}{section}{Appendix}
+
+% dataset exploration
+\FloatBarrier
+\section{GunPoint dataset exploration}
+\label{appendix:gunpoint-exploration}
+
+% Row 1
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/000_train_label_distribution.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/001_test_label_distribution.png}}
+\end{minipage}
+\caption{Label distribution (train: left, test: right).}
+\label{fig:gunpoint_labels_train_test}
+\end{figure}
+
+% Row 2
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/002_train_examples_raw_class_1.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/003_train_examples_raw_class_2.png}}
+\end{minipage}
+\caption{Raw training examples (class 1: left, class 2: right).}
+\label{fig:gunpoint_raw_examples_c1_c2}
+\end{figure}
+
+% Row 3
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/004_class_mean_std_raw_class_1.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/005_class_mean_std_raw_class_2.png}}
+\end{minipage}
+\caption{Class mean $\pm$ std in time (raw; class 1: left, class 2: right).}
+\label{fig:gunpoint_meanstd_raw_c1_c2}
+\end{figure}
+
+% Row 4
+
+% Row 5
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/008_per_time_effect_size_mean_diff_pooled_std.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/009_euclidean_distance_within_vs_between.png}}
+\end{minipage}
+\caption{Effect size over time (left) and Euclidean within-vs-between distances (right).}
+\label{fig:gunpoint_effectsize_euc_within_between}
+\end{figure}
+
+% Row 6
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}\centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/010_dtw_distance_within_vs_between.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}\centering
+  % empty slot (keeps layout symmetric)
+\end{minipage}
+\caption{DTW within-vs-between distances.}
+\label{fig:gunpoint_dtw_within_between}
+\end{figure}
+
+
+
+\FloatBarrier
+\section{Ablations on number and length of shapelets}
+\begin{table}[h]
+\centering
+\caption{Top-performing hyperparameter configurations (fixed $\eta=0.01$ and $\lambda=0.01$). $k_{frac}=-1.0$ means tslearn's heuristic is used.}
+\label{tab:sweep_results}
+\begin{tabular}{c cccccccc}
+\hline
+Run & $l$ & $r$ & max\_iter & $k_{\text{frac}}$ &
+Acc. & Bal. Acc. & Fit time (s) & \#Shapelets \\
+\hline
+A & 0.2 & 3 & 5000 & -1.00 & \textbf{0.9933} & \textbf{0.9934} & 159.60 & 9 \\
+B & 0.2 & 3 & 5000 & 0.15  & 0.9800 & 0.9803 & 181.69 & 66 \\
+C & 0.2 & 3 & 1000 & 0.15  & 0.9733 & 0.9735 & 137.07 & 66 \\
+D & 0.2 & 3 & 1000 & -1.00 & 0.9467 & 0.9468 & 118.75 & 9 \\
+E & 0.2 & 3 & 100  & 0.15  & 0.8400 & 0.8407 & 125.93 & 66 \\
+F & 0.2 & 3 & 100  & -1.00 & 0.7600 & 0.7621 & 109.71 & 9 \\
+\hline
+G & 0.2 & 1 & 1000 & 0.013 & 0.9533 & 0.9532 & 31.08 & 2 \\
+H & 0.2 & 1 & 5000 & 0.013 & 0.9467 & 0.9465 & \textbf{14.27} & 2 \\
+I & 0.3 & 1 & 5000 & 0.013 & 0.8800 & 0.8805 & 31.08 & 2 \\
+J & 0.3 & 1 & 1000 & 0.013 & 0.8000 & 0.8014 & \textbf{14.27} & 2 \\
+K & 0.4 & 1 & 5000 & 0.013 & 0.7067 & 0.7091 & 31.08 & 2 \\
+L & 0.4 & 1 & 1000 & 0.013 & 0.6733 & 0.6764 & \textbf{14.27} & 2 \\
+\hline
+M & 0.1 & 1 & 5000 & 0.013 & 0.7333 & 0.7351 & 31.08 & 2 \\
+N & 0.1 & 1 & 1000 & 0.013 & 0.7267 & 0.7283 & \textbf{14.27} & 2 \\
+\hline
+O & 0.1 & 3 & 1000 & -1.00 & 0.9000 & 0.8990 & 55.68 & 9 \\
+\hline
+\end{tabular}
+\end{table}
+
+
+% results for 2 shapelets
+\FloatBarrier
+\section{Explanability plots for 2-shapelets experiments}
+
+% PCA distance (Run G: l=0.2, max_iter=1000) — train/test
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_2_lr_0_01_max_iter_1000_r_1_reg_0_01_seed_0_GunPoint_pca_distance_train.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_2_lr_0_01_max_iter_1000_r_1_reg_0_01_seed_0_GunPoint_pca_distance_test.png}}
+\end{minipage}
+\caption{Shapelet distance visualization (train: left, test: right), up to rotation and rescaling, for \textbf{Run G} ($l=0.2$, max\_iter=1000).}
+\label{fig:run_g_pca_train_test}
+\end{figure}
+
+% PCA distance (Run K: l=0.4, max_iter=5000) — train/test
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_4_lr_0_01_max_iter_5000_r_1_reg_0_01_seed_0_GunPoint_pca_distance_train.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_4_lr_0_01_max_iter_5000_r_1_reg_0_01_seed_0_GunPoint_pca_distance_test.png}}
+\end{minipage}
+\caption{Shapelet distance visualization (train: left, test: right), up to rotation and rescaling, for \textbf{Run K} ($l=0.4$, max\_iter=5000).}
+\label{fig:run_k_pca_train_test}
+\end{figure}
+
+
+% best match
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_2_lr_0_01_max_iter_1000_r_1_reg_0_01_seed_0_shapelet_on_best_match_shp_idx_0_a.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_2_lr_0_01_max_iter_1000_r_1_reg_0_01_seed_0_shapelet_on_best_match_shp_idx_1_a.png}}
+\end{minipage}
+
+\caption{Shapelet-on-best-match visualizations for \textbf{Run G}. The 2 shapelets are located at the end of the time series.}
+\label{fig:run_g_bestmatch}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_4_lr_0_01_max_iter_5000_r_1_reg_0_01_seed_0_shapelet_on_best_match_shp_idx_0_a.png}}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_4_viz_k_frac_0_013_l_0_4_lr_0_01_max_iter_5000_r_1_reg_0_01_seed_0_shapelet_on_best_match_shp_idx_1_a.png}}
+\end{minipage}
+
+\caption{Shapelet-on-best-match visualizations for \textbf{Run K}. The 2 shapelets are on the ascending and descending slopes which is intuitive.}
+\label{fig:run_k_bestmatch}
+\end{figure}
+
+
+% RESULTS FOR >2 SHAPELETS
+\FloatBarrier
+\section{Explanability plots for $>2$-shapelets experiments}
+\label{appendix:explainability-k-shapelets}
+
+% top shapelets (k_frac = 0.15)
+\begin{figure}[h]
+\centering
+
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_viz_k_frac_0_15_l_0_2_lr_0_01_max_iter_1000_r_3_reg_0_01_seed_0_GunPoint_top_shapelets.png}}
+  \vspace{-0.4em}
+  {\footnotesize Run C: $k_{\text{frac}}=0.15$, max\_iter=1000}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_viz_k_frac_0_15_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_GunPoint_top_shapelets.png}}
+  \vspace{-0.4em}
+  {\footnotesize Run B: $k_{\text{frac}}=0.15$, max\_iter=5000}
+\end{minipage}
+
+
+\caption{GunPoint top shapelets for $k_{\text{frac}}=0.15$ (Runs B and C), corresponding to configuration in the paper. Shapelet are redundant.}
+\label{fig:gunpoint_top_shapelets_kfrac_015}
+\end{figure}
+
+\clearpage
+
+% top shapelets (k_frac = -1)
+\begin{figure}[h]
+\centering
+
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_viz_k_frac_-1_l_0_2_lr_0_01_max_iter_1000_r_3_reg_0_01_seed_0_GunPoint_top_shapelets.png}}
+  \vspace{-0.4em}
+  {\footnotesize Run D: $k_{\text{frac}}=-1$, max\_iter=1000}
+\end{minipage}\hfill
+\begin{minipage}{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{\detokenize{figures/results_shapelets_ucr_viz_k_frac_-1_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_GunPoint_top_shapelets.png}}
+  \vspace{-0.4em}
+  {\footnotesize Run A: $k_{\text{frac}}=-1$, max\_iter=5000}
+\end{minipage}
+
+
+\caption{GunPoint top shapelets for $k_{\text{frac}}=-1$ (Runs A and D), corresponding to heuristic. Shapelets are diverse and stable with increase of iterations.}
+\label{fig:gunpoint_top_shapelets_kfrac_m1}
+\end{figure}
+
+
+
+% shapelets locations
+\begin{figure}[h]
+\centering
+\foreach \i in {0,...,8}{
+  \includegraphics[width=0.32\linewidth]{\imgRunALoc{\i}}%
+}
+\caption{Run A: GunPoint shapelet location histograms. Some shapelet are matched at same position in both classes (e.g. $S_4$,$S_8$ are always at end, but other don't}
+\label{fig:run_a_locations}
+\end{figure}
+
+% shapelet best matches
+\begin{figure}[h]
+\centering
+\foreach \i in {0,...,8}{
+  \includegraphics[width=0.32\linewidth]{\imgRunABestMatch{\i}{a}}%
+}
+\caption{Shapelet-on-best-match visualizations for shapelets of Run~A. Shapelets learn meaningful parts}
+\label{fig:run_a_bestmatch}
+\end{figure}
+
+% distance distrib
+\begin{figure}[h]
+\centering
+\foreach \i in {0,...,8}{
+  \includegraphics[width=0.48\linewidth]{\imgRunADist{\i}}%
+  \ifnum\i=1\par\medskip\fi
+}
+\caption{Run A: Train set distribution of distance to shapelet i. Some shapelets clearly separate the classes, but some don't letting us hypothesize some interaction effect to explain their utility.}
+\label{fig:run_a_distances_distrib}
+\end{figure}
+
+% separation from shapelets
+\begin{table}[h]
+\centering
+
+\label{tab:shapelet_stats}
+\begin{tabular}{r r r r}
+\hline
+\textbf{shapelet\_idx} & \textbf{length} & \textbf{Importance} & \textbf{Separation effect} \\
+\hline
+5 & 60 & 1.65  & 1.16 \\
+0 & 30 & 1.59  & 1.52 \\
+7 & 90 & 0.918 & 0.574 \\
+6 & 90 & 0.837 & 0.527 \\
+4 & 60 & 0.725 & 0.531 \\
+3 & 60 & 0.669 & 0.801 \\
+8 & 90 & 0.634 & 0.484 \\
+1 & 30 & 0.310 & 1.15 \\
+2 & 30 & 0.262 & 2.86 \\
+\hline
+\end{tabular}
+
+\caption{Statistics of learned shapelets. 
+\emph{Importance} is derived from the linear classifier head and measures how strongly each distance feature is used by the model:
+for binary classification, $\mathrm{imp}_j = |w_j|$.
+\emph{Separation effect} is a model-external, data-level measure computed as the maximum absolute one-vs-rest Cohen’s $d$ over classes,
+$\mathrm{eff}_j = \max_c \big| d(M_{y=c,j}, M_{y\neq c,j}) \big|$..
+While the two notions often agree, discrepancies can indicate redundancy, feature scaling effects, or multivariate interactions.}
+
+\end{table}
+
+
+
+% Robustness to temporal shift and noise
+\begin{figure}[h]
+    \centering
+
+    % --- Mixed baselines and shapelets ---
+    \includegraphics[width=0.48\linewidth]{figures/results_shapelets_ucr_GunPoint_robust_shift_1nn_euc.png}\hfill
+    \includegraphics[width=0.48\linewidth]{figures/results_shapelets_ucr_viz_k_frac_-1_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_GunPoint_robust_shift_shapelets.png}
+
+    \vspace{0.5em}
+
+    % --- Mixed baselines and shapelets ---
+    \includegraphics[width=0.48\linewidth]{figures/results_shapelets_ucr_GunPoint_robust_noise_1nn_dtw.png}\hfill
+    \includegraphics[width=0.48\linewidth]{figures/results_shapelets_ucr_viz_k_frac_-1_l_0_2_lr_0_01_max_iter_5000_r_3_reg_0_01_seed_0_GunPoint_robust_noise_shapelets.png}
+
+    \caption{Robustness analysis on the \textsc{GunPoint} dataset under synthetic time shifts (top row) and additive noise (bottom row). Left column: 1-NN baselines (Euclidean for shifts, DTW for noise). Right column: learned shapelets for the configuration with $L_{\min}=0.2Q$ and $R=3$.}
+    \label{fig:robustness}
+\end{figure}
+
+\FloatBarrier
+
+\section{Pytorch figures}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/gaussian_random_init.png}
+    \caption{Failure of Gaussian Noise Init (Left) vs. Success of Random Window Sampling (Middle) vs. `tslearn` baseline (Right).}
+    \label{fig:noise_init}
+\end{figure}
+
+
+
+\begin{figure}[htbp]
+    \centering
+    % -------- First row --------
+    \begin{subfigure}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/alpha_search_2.png}
+        \caption{Impact of $\alpha$}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/regularization_search.png}
+        \caption{Impact of $\lambda_W$}
+    \end{subfigure}
+
+    \vspace{0.2cm}
+
+    % -------- Second row --------
+    \begin{subfigure}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/learning_rate_serach_2.png}
+        \caption{Impact of Learning Rate}
+    \end{subfigure}
+
+    \caption{Hyperparameter Sensitivity Analysis. (a) Soft-Min sharpness requires a specific range (-40 to -100). (b) Selective regularization maintains accuracy across a broad range. (c) Learning rate is optimal at $0.01$.}
+    \label{fig:hyperparams}
+\end{figure}
+
+\FloatBarrier
+
+\newpage
+
+\section{Multiclass Generalization figures}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/ElectricDevices.png}
+    \caption{ElectricDevices (7 classes) dataset.}
+    \label{fig:electricdevices_dataset}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{Model} & \textbf{Metric} & \textbf{Accuracy} \\
+\midrule
+1NN (Euclidean) & Global Distance & 0.45 \\
+1NN (DTW) & Elastic Global Distance & 0.61 \\
+\textbf{PyTorch LTS (Ours)} & \textbf{Local Shapelet Features} & \textbf{0.68} \\
+\bottomrule
+\end{tabular}
+\caption{Classification accuracy on the ElectricDevices test set.}
+\label{tab:electric_results}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/electric_shaplets.png}
+    \caption{Learned Shapelets for ElectricDevices (7 classes).}
+    \label{fig:electric_shaplets}
+\end{figure}
+
+
+\end{document}
