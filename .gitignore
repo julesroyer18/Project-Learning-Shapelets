@@ -1,0 +1,39 @@
+# macOS metadata
+.DS_Store
+
+# Python virtual environments
+.venv*/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Local editor configuration
+.vscode/
+
+# Generated experimental results
+/results_shapelets_ucr/
+/results_shapelets_ucr_copy/
+/explore_dataset_Gunpoint/
+
+# Archived report versions and presentation
+/report/draft/
+/report/presentation/
+
+# LaTeX compilation artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.xsim
+*.bbl
+*.blg
+*.bcf
+*.run.xml
